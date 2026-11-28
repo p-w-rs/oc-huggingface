@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { readFile } from "node:fs/promises"
+import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 import { exitCode, installRedaction, PermissionBridge, pluginDataDir, SECURE_KIT_VERSION, sessionRoots, maskModelRequests, ShellSupplier, watchShells, type PermissionHost } from "oc-secure-kit"
 import { createAdmin } from "./admin.js"
@@ -17,13 +18,16 @@ export interface HuggingFaceOptions {
   readonly mcpUrl?: string
   /** Hub base; default https://huggingface.co. For tests. */
   readonly hubUrl?: string
+  /** Absolute path for the plugin's own hf, git and git-lfs; default `<dataDirectory>/tools`. */
+  readonly toolsDirectory?: string
 }
 
 export function parseOptions(raw: unknown): HuggingFaceOptions {
   const options = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-  for (const key of ["dataDirectory", "mcpUrl", "hubUrl"]) if (options[key] !== undefined && typeof options[key] !== "string") throw new Error(`${PLUGIN_ID}: ${key} must be a string`)
+  for (const key of ["dataDirectory", "mcpUrl", "hubUrl", "toolsDirectory"]) if (options[key] !== undefined && typeof options[key] !== "string") throw new Error(`${PLUGIN_ID}: ${key} must be a string`)
+  if (options.toolsDirectory !== undefined && !isAbsolute(options.toolsDirectory as string)) throw new Error(`${PLUGIN_ID}: toolsDirectory must be an absolute path`)
   for (const key of ["mcpUrl", "hubUrl"]) if (options[key] !== undefined && !/^https?:\/\//.test(options[key] as string)) throw new Error(`${PLUGIN_ID}: ${key} must be an http(s) URL`)
-  return Object.fromEntries(["dataDirectory", "mcpUrl", "hubUrl"].filter(key => options[key] !== undefined).map(key => [key, options[key]])) as HuggingFaceOptions
+  return Object.fromEntries(["dataDirectory", "mcpUrl", "hubUrl", "toolsDirectory"].filter(key => options[key] !== undefined).map(key => [key, options[key]])) as HuggingFaceOptions
 }
 
 const SKILL = fileURLToPath(new URL("../skill/SKILL.md", import.meta.url))
@@ -53,8 +57,11 @@ export function createPlugin(): Plugin.Plugin {
         const options = parseOptions(ctx.options)
         const service = await HuggingFaceService.open(pluginDataDir(PLUGIN_ID, options.dataDirectory), {
           ...(options.mcpUrl && { mcpUrl: options.mcpUrl }), ...(options.hubUrl && { hubUrl: options.hubUrl }),
+          ...(options.toolsDirectory && { toolsDir: options.toolsDirectory }),
         })
         registrations.push({ dispose: () => service.dispose() })
+        // The installer sets up the plugin's own hf, git and git-lfs; this repairs a missing one and removes old versions.
+        void service.tools.ensure().then(() => service.tools.prune()).catch(error => warn("could not install its own hf, git and git-lfs", error))
         const root = sessionRoots(async sessionID => (await ctx.session.get({ sessionID: sessionID as never })).parentID ?? undefined)
         const bridge = new PermissionBridge({ plugin: PLUGIN_ID, policy: service.policy, fallback: defaultEffect, root })
         registrations.push(await bridge.install(ctx.permission as unknown as PermissionHost))

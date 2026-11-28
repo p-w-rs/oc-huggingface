@@ -15,10 +15,19 @@ output. Agents never see the token. macOS and Linux; the current OpenCode (2.4.2
 | `huggingface_account_upsert` / `_remove` / `_signin` / `_refresh` / `_request_token` | Account setup (the agent can do it when you ask) |
 
 In the agent's shell, `HF_TOKEN` (and a git credential for huggingface.co and hf.co) is supplied to:
-`hf` / `huggingface-cli`, `git` for the Hub (including a plain `git push` in a repo whose remote is on the Hub), Python
+`hf`, `git` for the Hub (including a plain `git push` in a repo whose remote is on the Hub), Python
 and ML launchers (`pixi run`, `pixi exec`, `python`, `accelerate`, `torchrun`, `vllm`, …) and commands that mention
 `$HF_TOKEN`. Other commands are not touched. With several accounts, `OC_HF_ACCOUNT=<id>` picks one per command.
 A `huggingface` skill gives agents the know-how (pinning revisions, gated models, caches, `hf` commands).
+
+The plugin brings its own tools: `hf` (huggingface_hub 2.x with hf-xet), `git` and `git-lfs`, conda-forge packages
+installed with Pixi into `~/.local/share/oc-huggingface/tools` (about 330 MB, once per version). `pixi run --locked
+install` sets them up, and the plugin repairs them when OpenCode loads it. Commands that use `hf`, and git commands for
+the Hub (by URL, or in a repo whose remote is the Hub, local ones such as `git add` included), run with these tools
+first on their `PATH` and Git LFS set up for that one command, so they work the same on every computer, even one
+without git, Git LFS or the `hf` CLI, and nothing is written to your git config. Everything else stays plain OpenCode.
+Until the tools are installed (for example, after an offline install), commands use the ones on the computer, with a
+note. Older versions are removed automatically. Nothing is installed system-wide.
 
 ## Permissions
 
@@ -42,11 +51,11 @@ on top.
 Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
-git clone https://github.com/p-w-rs/oc-huggingface.git && cd oc-huggingface
-pixi run --locked install          # runs the tests, then installs a verified snapshot into your OpenCode config
+pixi exec git clone https://github.com/p-w-rs/oc-huggingface.git && cd oc-huggingface   # git from conda-forge
+pixi run --locked install          # runs the tests, sets up its own tools, then installs a verified snapshot
 ```
 
-Restart OpenCode (or `/reload`). Then open **Settings → Hugging Face** (or `/huggingface` in a session) and add an account, or from a terminal: `pixi run signin personal` (browser) or `pixi run token-set personal` (token).
+OpenCode picks up the change by itself (or use `/reload`). Then open **Settings → Hugging Face** (or `/huggingface` in a session) and add an account, or from a terminal: `pixi run signin personal` (browser) or `pixi run token-set personal` (token).
 Agents can also set things up for you when you ask.
 
 ```sh
@@ -55,13 +64,14 @@ pixi run --locked rollback         # back to the previous snapshot
 pixi run --locked uninstall        # removes only this plugin's entry; your data stays
 ```
 
-Updating: `git pull && pixi run --locked install`. Accounts, sign-ins and permissions live in
+Updating: `pixi exec git pull && pixi run --locked install`. Accounts, sign-ins and permissions live in
 `~/.local/share/oc-huggingface` and survive updates; move them between computers with **Export** / **Import** in the view.
 
 ## Development
 
 ```sh
-pixi run --locked test             # type check, unit tests (fake Hugging Face), installer test
+pixi run --locked test             # type check, unit tests (fake Hugging Face), installer test;
+                                   # installs the plugin's own tools once into .local/test-tools
 pixi run --locked smoke-host       # end to end on the real OpenCode CLI with a scripted model
 pixi run --locked smoke-snapshot   # the same, from an installed snapshot
 pixi run desktop-dev start         # macOS: the installed Desktop app with an isolated profile and a fake Hub

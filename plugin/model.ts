@@ -141,10 +141,18 @@ export interface CommandPlan {
   readonly uses: boolean
   /** Permissions needed, strongest last. */
   readonly capabilities: readonly Capability[]
+  /** A git network command for the Hub: gets a credential for it. */
   readonly git: boolean
   /** Runs an interactive login that would store a token on disk. */
   readonly login: boolean
+  /** Runs hf, or git for the Hub (also local commands like add and checkout): gets the plugin's own hf, git and git-lfs. */
+  readonly tools: boolean
+  /** Runs git for the Hub: gets the plugin's git-lfs as its LFS filter. */
+  readonly lfs: boolean
 }
+
+/** git's global options that take a separate value (so the subcommand comes after it). */
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"])
 
 /** Programs that typically load models or datasets from the Hub. */
 const ML_PROGRAMS = new Set(["python", "python3", "accelerate", "torchrun", "deepspeed", "vllm", "sglang", "lm_eval", "lighteval", "optimum-cli", "transformers", "transformers-cli", "jupyter", "ipython", "llamafactory-cli", "axolotl", "trl", "tune", "mlx_lm.generate"])
@@ -158,7 +166,7 @@ const RANK: Record<string, number> = { read: 0, scripts: 1, write: 2, admin: 3, 
 export function planCommand(command: string, hubRemote = false, hubHost?: string): CommandPlan {
   const onHub = (text: string) => HUB_HOST.test(text) || (!!hubHost && text.includes(hubHost))
   const needed = new Set<Capability>()
-  let git = false, login = false
+  let git = false, login = false, tools = false, lfs = false
   for (const segment of segments(command)) {
     const argv = words(segment)
     const program = (argv[0] ?? "").split("/").pop() ?? ""
@@ -166,15 +174,20 @@ export function planCommand(command: string, hubRemote = false, hubHost?: string
     const hfAt = rest.findIndex(arg => arg === "hf" || arg === "huggingface-cli")
     if (program === "hf" || program === "huggingface-cli" || (["pixi", "uvx", "pipx"].includes(program) && hfAt >= 0)) {
       const args = program === "hf" || program === "huggingface-cli" ? rest : rest.slice(hfAt + 1)
+      tools = true
       needed.add(classifyHf(args))
       if (/^(auth\s+)?login\b/.test(args.filter(arg => !arg.startsWith("-")).join(" "))) login = true
     } else if (ML_PROGRAMS.has(program) || (["pixi", "uv", "uvx", "pipx", "conda", "mamba"].includes(program) && /^(run|exec|x)$/.test(rest[0] ?? ""))) {
       // Python and ML launchers: transformers, datasets, diffusers, vLLM … read HF_TOKEN by themselves.
       needed.add("scripts")
     } else if (program === "git") {
-      const sub = rest.find(arg => !arg.startsWith("-")) ?? ""
+      let at = 0
+      while (at < rest.length && rest[at]!.startsWith("-")) at += GIT_VALUE_OPTIONS.has(rest[at]!) ? 2 : 1
+      const sub = rest[at] ?? ""
       const network = ["push", "pull", "fetch", "clone", "lfs", "xet", "ls-remote", "submodule"].includes(sub)
-      if (network && (onHub(segment) || (hubRemote && sub !== "clone"))) {
+      const forHub = onHub(segment) || (hubRemote && sub !== "clone")
+      if (forHub) tools = lfs = true
+      if (network && forHub) {
         git = true
         needed.add(sub !== "push" ? "read" : /--delete\b|\s:\S|--force\b|\s-f\b|\s\+\S/.test(segment) ? "delete" : "write")
       }
@@ -182,5 +195,5 @@ export function planCommand(command: string, hubRemote = false, hubHost?: string
   }
   if (/\$\{?(HF_TOKEN|HUGGING_FACE_HUB_TOKEN)\b/.test(command)) needed.add("scripts")
   const capabilities = [...needed].sort((a, b) => (RANK[a] ?? 0) - (RANK[b] ?? 0))
-  return { uses: capabilities.length > 0, capabilities, git, login }
+  return { uses: capabilities.length > 0, capabilities, git, login, tools, lfs }
 }

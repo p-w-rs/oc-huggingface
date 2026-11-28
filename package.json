@@ -1,6 +1,6 @@
 {
   "name": "oc-huggingface",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -32,7 +32,8 @@
     "npm-shrinkwrap.json",
     "tsconfig.json",
     "vite.config.ts",
-    "skill"
+    "skill",
+    "tools"
   ],
   "engines": {
     "node": ">=24"
@@ -48,7 +49,7 @@
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",
-    "oc-secure-kit": "file:vendor/oc-secure-kit-1.2.2.tgz"
+    "oc-secure-kit": "file:vendor/oc-secure-kit-1.3.0.tgz"
   },
   "devDependencies": {
     "@opencode/plugin": "2.4.2",

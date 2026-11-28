@@ -101,7 +101,7 @@ if (command === "start") {
   const hf = await startFakeHf()
   const configFile = path.join(profile, "config/opencode/opencode.json")
   const written = JSON.parse(await readFile(configFile, "utf8"))
-  written.plugins = [{ package: root, options: { mcpUrl: hf.mcpUrl, hubUrl: hf.base } }]
+  written.plugins = [{ package: root, options: { mcpUrl: hf.mcpUrl, hubUrl: hf.base, toolsDirectory: path.join(root, ".local", "test-tools") } }]
   await writeFile(configFile, JSON.stringify(written, null, 2))
   await writeFile(path.join(stateDir, "fake-hf.json"), JSON.stringify({ base: hf.base, userToken: hf.userToken }))
   const child = spawn(APP, ["--remote-debugging-port=0"], { env, cwd: path.join(profile, "workspace"), detached: true, stdio: ["ignore", "pipe", "pipe"] })

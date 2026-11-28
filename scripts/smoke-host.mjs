@@ -40,6 +40,12 @@ if (process.argv.includes("--snapshot")) {
   await verifyRelease(pluginPath)
   console.log(`Using snapshot ${pluginPath}`)
 }
+// The plugin's own hf, git and git-lfs, from the loaded copy's tools/ (what the installer does), shared with the tests.
+const { ToolEnv } = await import("oc-secure-kit")
+const toolsDir = path.join(root, ".local", "test-tools")
+const ownTools = new ToolEnv({ plugin: "oc-huggingface", manifestDir: path.join(pluginPath, "tools"), dir: toolsDir })
+await ownTools.ensure(line => console.log(line))
+const ownGit = path.join(await ownTools.root(), "shims", "git")
 
 const calls = [
   { name: "huggingface_account_upsert", input: { id: "personal" } },
@@ -49,7 +55,7 @@ const calls = [
   { name: "huggingface_run", input: { action: "hub_repo_search", arguments: { query: "tiny" } } },
   { name: "huggingface_run", input: { action: "hf_jobs", arguments: { operation: "run" } } },
   { name: "shell", input: { command: 'test -n "$HF_TOKEN" && echo HF_TOKEN_SUPPLIED; echo "token=$HF_TOKEN"', description: "check token" } },
-  { name: "shell", input: { command: `git ls-remote ${hf.base}/acme-ml/tiny-model && echo GIT_OK`, description: "git with the token" } },
+  { name: "shell", input: { command: `command -v git; git ls-remote ${hf.base}/acme-ml/tiny-model && echo GIT_OK`, description: "git with the token" } },
 ]
 const toolResults = []
 const descriptions = []
@@ -89,7 +95,7 @@ const server = createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
 await writeFile(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify({
   $schema: "https://opencode.ai/config.json", model: "probe/probe",
-  plugins: [{ package: pluginPath, options: { mcpUrl: hf.mcpUrl, hubUrl: hf.base } }],
+  plugins: [{ package: pluginPath, options: { mcpUrl: hf.mcpUrl, hubUrl: hf.base, toolsDirectory: toolsDir } }],
   providers: { probe: {
     package: "@opencode/ai/providers/openai-compatible",
     settings: { baseURL: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-not-a-secret" },
@@ -125,6 +131,7 @@ try {
   assert.ok(hf.calls.some(call => call.name === "hf_jobs"), "Jobs ran after the prompt was approved")
   assert.match(all, /HF_TOKEN_SUPPLIED/, "the shell got the token")
   assert.match(all, /GIT_OK/, "git authenticated to the Hub with it")
+  assert.ok(all.includes(ownGit), `git for the Hub is the plugin's own (${ownGit})`)
   const vault = await (await import("oc-secure-kit")).Vault.open({ dir: path.join(home, "data", "oc-huggingface"), plugin: "oc-huggingface" })
   const token = await vault.get("personal", "access-token")
   assert.ok(token && !all.includes(token) && !prompts.join("").includes(token), "the token never reaches the model")

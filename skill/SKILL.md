@@ -8,8 +8,8 @@ description: Work effectively with the Hugging Face Hub through oc-huggingface �
 ## How access works here
 
 - **Never run `hf auth login` / `huggingface-cli login`** (or `hf auth token`), and never write a token to a file or
-  `.env`. The plugin supplies the signed-in account's token (`HF_TOKEN`) per command to: `hf` / `huggingface-cli`
-  (also as `pixi exec … hf`, `uvx hf`, `pipx run … hf`); `git` network commands (clone, pull, fetch, push, lfs, xet)
+  `.env`. The plugin supplies the signed-in account's token (`HF_TOKEN`) per command to: `hf` (also as
+  `pixi run hf`, `uvx hf`, `pipx run … hf`); `git` network commands (clone, pull, fetch, push, lfs, xet)
   for huggingface.co / hf.co, or in a repo whose remote is the Hub; Python and ML launchers (`python`, `accelerate`,
   `torchrun`, `deepspeed`, `vllm`, `lm_eval`, `jupyter`, and `pixi run|exec`, `uv run`, `uvx`, `conda run`); and commands
   that mention `$HF_TOKEN`. Other commands get nothing. Output is masked. Several accounts: put `OC_HF_ACCOUNT=<id>`
@@ -18,8 +18,9 @@ description: Work effectively with the Hugging Face Hub through oc-huggingface �
   `hub_repo_search`, `hub_repo_details`, `hf_fs` for files, cards, collections, papers and docs, `hf_whoami`). Read
   the schema with `names=[...]` first. Space tools (`dynamic_space`, `gr…`) use quota (spend). The user can enable more
   (repo creation, Jobs) at huggingface.co/settings/mcp.
-- **Moving files and managing repos**: the `hf` CLI (huggingface_hub ≥ 1.0). If it is not installed, run it through Pixi:
-  `pixi exec --spec huggingface_hub hf …` (or add `huggingface_hub` to the project and use `pixi run hf …`).
+- **Moving files and managing repos**: the `hf` CLI. The plugin brings its own (huggingface_hub 2.x with hf-xet), and
+  plain `hf …` uses it on any computer: nothing to install. Python code (`huggingface_hub`, `transformers`,
+  `datasets`) runs in the project's own Pixi environment (`pixi add huggingface_hub`, then `pixi run python …`).
 - Permissions (user's table; defaults): read, write (upload/create/push) and scripts (token for programs) run; delete
   (repos, files, branches, force-push, `--delete`), spend (Jobs, Endpoints, sandboxes, Spaces) and admin
   (`hf repos settings`/`move`: visibility, gating) ask. A denied command runs without the token and says so; tell the
@@ -83,8 +84,11 @@ Prefer `.safetensors` weights; never load untrusted pickles (`.bin`, `.pt`) with
 ## git
 
 `git clone https://huggingface.co/<org>/<repo>` (datasets: `/datasets/…`, Spaces: `/spaces/…`) gets the token
-automatically. Large files need Git LFS and, for Xet-backed repos, `git-xet` (`git xet install`); for weights prefer
-`hf download` / `hf upload`, which are faster and resumable. Force-pushes and branch deletes count as delete.
+automatically. git commands for the Hub (by URL, or in a repo whose remote is the Hub, local ones such as `git add`
+included) run the plugin's own git with Git LFS set up for that command: no `git lfs install` and nothing to install.
+The Hub stores large files with Xet and still accepts plain Git LFS both ways (it converts uploads); `git-xet` is not
+needed. For weights prefer `hf download` / `hf upload`, which are faster (only changed chunks move) and resumable.
+Force-pushes and branch deletes count as delete.
 
 ## Inference Providers
 

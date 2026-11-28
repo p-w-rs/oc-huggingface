@@ -1,17 +1,24 @@
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { execFileSync, spawn } from "node:child_process"
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
-import { PolicyStore, Vault } from "oc-secure-kit"
+import { PolicyStore, ToolEnv, Vault } from "oc-secure-kit"
 import plugin, { createPlugin, parseOptions, PLUGIN_ID } from "./index.js"
 import { startFakeHf, type FakeHf } from "./testhf.js"
 
 const dirs: string[] = []
 let fake: FakeHf
-before(async () => { fake = await startFakeHf() })
+/** The plugin's own hf, git and git-lfs, installed once per tools version and shared by the test runs. */
+const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
+const tools = () => new ToolEnv({ plugin: "oc-huggingface", manifestDir: fileURLToPath(new URL("../tools/", import.meta.url)), dir: TOOLS_DIR })
+before(async () => {
+  await tools().ensure(line => console.log(line))
+  fake = await startFakeHf()
+})
 after(async () => { await fake.stop(); await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true }))) })
 
 type Effect = "allow" | "ask" | "deny"
@@ -31,7 +38,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
   const rebuild = () => { tools.clear(); for (const transform of transforms) transform({ add: (tool: Tool) => tools.set(tool.name, tool) }) }
   const rebuildSkills = () => { skills.length = 0; for (const transform of skillTransforms) transform({ add: (skill: any) => skills.push(skill) }) }
   const ctx = {
-    options: { dataDirectory: dir, mcpUrl: fake.mcpUrl, hubUrl: fake.base, ...options },
+    options: { dataDirectory: dir, toolsDirectory: TOOLS_DIR, mcpUrl: fake.mcpUrl, hubUrl: fake.base, ...options },
     session: { get: async () => ({ parentID: undefined, location: { directory: dir } }), hook: async () => ({ dispose: async () => {} }) },
     permission: {
       hook: async (_: string, callback: any) => registration(hooks.evaluate, callback),
@@ -72,22 +79,28 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
     const text = event.result.content
     try { return JSON.parse(text) } catch { return text }
   }
-  /** Runs a command through the native shell path: execute.before, shell create.before, a real sh, execute.after. */
-  const shell = async (command: string, agent = "build") => {
+  /**
+   * Runs a command through the native shell path: execute.before, shell create.before, a real sh, execute.after.
+   * Like OpenCode, the hook gets the shell's whole environment (`path` replaces the server's PATH); `env` in the result
+   * lists only what the plugin changed.
+   */
+  const shell = async (command: string, agent = "build", path = process.env.PATH ?? "") => {
     const c = context(agent)
     const input = { command, description: "test" }
     for (const hook of hooks.before) await hook({ tool: "shell", ...c, input })
-    const create = { command, cwd: dir, timeout: 60_000, shell: "/bin/sh", env: {} as Record<string, string | undefined> }
+    const base = { ...process.env, PATH: path } as Record<string, string | undefined>
+    const create = { command, cwd: dir, timeout: 60_000, shell: "/bin/sh", env: { ...base } }
     for (const hook of hooks.shell) await hook(create)
+    const changed = Object.fromEntries(Object.entries(create.env).filter(([key, value]) => base[key] !== value)) as Record<string, string | undefined>
     const { exit, output } = await new Promise<{ exit: number; output: string }>((resolve, reject) => {
-      const child = spawn("/bin/sh", ["-c", command], { cwd: dir, env: { ...process.env, ...create.env } as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] })
+      const child = spawn("/bin/sh", ["-c", command], { cwd: dir, env: create.env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] })
       let output = ""
       child.stdout.on("data", chunk => { output += chunk }); child.stderr.on("data", chunk => { output += chunk })
       child.on("error", reject)
       child.on("close", code => resolve({ exit: code ?? -1, output }))
     })
     const event = await finish({ tool: "shell", id: c.id, input, status: "completed", result: { output: { exitCode: exit, wallTimeSeconds: 0.01, output }, content: [{ type: "text", text: output }], metadata: { status: "completed", truncated: false, exit } } })
-    return { exit, text: event.result.content[0].text as string, env: create.env }
+    return { exit, text: event.result.content[0].text as string, env: changed }
   }
   const signIn = async (id: string) => {
     await call("huggingface_account_upsert", { id })
@@ -152,6 +165,44 @@ test("a user access token; the token reaches hf, git for the Hub and $HF_TOKEN s
   assert.match(denied.text, /\[\]/)
   assert.match(denied.text, /scripts on work: not granted/)
   await h.cleanup()
+})
+
+test("its own hf, git and git-lfs, even where PATH has only the OS folders; git for the Hub gets Git LFS", async () => {
+  const h = await host()
+  try {
+    const shims = join(await tools().root(), "shims")
+    const git = (await tools().bin("git"))!
+    const bare = "/usr/bin:/bin"
+    const hf = await h.shell("command -v hf git git-lfs; hf version", "build", bare)
+    assert.equal(hf.exit, 0, hf.text)
+    assert.deepEqual(hf.text.split("\n").slice(0, 3), ["hf", "git", "git-lfs"].map(name => join(shims, name)))
+    assert.match(hf.text, /^\s*version[=:] ?2\./m, "huggingface_hub 2.x from conda-forge")
+    assert.equal(hf.env.PATH, `${shims}:${bare}`)
+
+    await h.call("huggingface_account_upsert", { id: "work", auth: "token" })
+    await h.rpc().setToken({ id: "work", token: fake.userToken })
+    const before = fake.gitAuth.length
+    const remote = await h.shell(`command -v git; git ls-remote ${fake.base}/acme-ml/tiny-model; echo exit=$?`, "build", bare)
+    assert.equal(remote.text.split("\n")[0], join(shims, "git"))
+    assert.match(remote.text, /exit=0/, remote.text)
+    assert.equal(fake.gitAuth.slice(before).at(-1), fake.userToken, "the plugin's git authenticated with the account's token")
+
+    // A local clone of a Hub repo: local commands in it (here after a cd) run the plugin's git with Git LFS set up for
+    // that command, and get no token. An empty HOME keeps the developer's own git config out of the test.
+    execFileSync(git, ["init", "-q", join(h.dir, "tiny-model")])
+    execFileSync(git, ["-C", join(h.dir, "tiny-model"), "remote", "add", "origin", `${fake.base}/acme-ml/tiny-model`])
+    const commit = await h.shell([
+      'mkdir -p home', 'export HOME="$PWD/home"', "cd tiny-model",
+      "printf '*.bin filter=lfs diff=lfs merge=lfs -text\\n' > .gitattributes", "head -c 4096 /dev/urandom > weights.bin",
+      "git add .gitattributes weights.bin", "git -c user.name=t -c user.email=t@example.com commit -q -m weights", "git show HEAD:weights.bin",
+    ].join(" && "), "build", bare)
+    assert.equal(commit.exit, 0, commit.text)
+    assert.match(commit.text, /^version https:\/\/git-lfs\.github\.com\/spec\/v1$/m, "git stored an LFS pointer, not the file")
+    assert.equal(commit.env.HF_TOKEN, undefined, "local git gets no token")
+    assert.equal(commit.env.PATH, `${shims}:${bare}`)
+    // git-lfs added its hooks to the repo; they find git-lfs through the shims on PATH.
+    await access(join(h.dir, "tiny-model", ".git", "hooks", "pre-push"))
+  } finally { await h.cleanup() }
 })
 
 test("the access tip follows only a command that failed", async () => {

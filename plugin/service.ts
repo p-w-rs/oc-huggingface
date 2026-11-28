@@ -1,20 +1,26 @@
-import { execFile } from "node:child_process"
-import { join } from "node:path"
-import { promisify } from "node:util"
+import { homedir } from "node:os"
+import { isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import {
-  McpClient, PolicyStore, Redactor, refreshGrant, RunDir, Serial, startBrowserSignIn, Vault,
+  McpClient, PolicyStore, Redactor, refreshGrant, RunDir, Serial, startBrowserSignIn, ToolEnv, Vault,
   type BrowserSignIn, type Grant, type McpToolInfo, type OAuthClient, type PermissionBridge, type ShellCaller, type Supply,
 } from "oc-secure-kit"
-import { ACCESS, DEFAULT_HUB, DEFAULT_MCP, OAUTH, planCommand, REFRESH, SECRET_NAMES, type Account, type Discovery } from "./model.js"
+import { ACCESS, DEFAULT_HUB, DEFAULT_MCP, OAUTH, planCommand, REFRESH, SECRET_NAMES, type Account, type CommandPlan, type Discovery } from "./model.js"
+import { remoteUrls } from "./repo.js"
 import { AccountStore } from "./store.js"
 
 export const PLUGIN_ID = "oc-huggingface"
-export const VERSION = "1.0.4"
+export const VERSION = "1.0.5"
 const SERVICE = "Hugging Face"
 /** Everything an agent may need; the user still chooses organizations on the consent page. */
 const SCOPES = ["openid", "profile", "email", "read-mcp", "read-repos", "write-repos", "manage-repos", "gated-repos", "contribute-repos", "read-memberships", "inference-api", "jobs", "write-discussions"]
 const REFRESH_MARGIN = 5 * 60_000
-const run = promisify(execFile)
+const TOOLS_MANIFEST = fileURLToPath(new URL("../tools/", import.meta.url))
+const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+/** git settings for one command through the environment (they win over the user's config files and change nothing on disk). */
+const gitConfig = (entries: readonly (readonly [string, string])[]): Record<string, string> => entries.length
+  ? Object.fromEntries([["GIT_CONFIG_COUNT", String(entries.length)], ...entries.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${index}`, key], [`GIT_CONFIG_VALUE_${index}`, value]])])
+  : {}
 
 export interface SignInState {
   readonly account: string
@@ -40,6 +46,8 @@ export class HuggingFaceService {
   #catalog = new Map<string, Catalog>()
   #refreshing = new Map<string, Serial>()
   readonly runBase: string
+  /** The plugin's own hf, git and git-lfs. */
+  readonly tools: ToolEnv
 
   private constructor(
     readonly dir: string,
@@ -48,11 +56,15 @@ export class HuggingFaceService {
     readonly policy: PolicyStore,
     readonly mcpUrl: string,
     readonly hubUrl: string,
-  ) { this.runBase = join(dir, "run") }
+    toolsDir?: string,
+  ) {
+    this.runBase = join(dir, "run")
+    this.tools = new ToolEnv({ plugin: PLUGIN_ID, manifestDir: TOOLS_MANIFEST, dir: toolsDir ?? join(dir, "tools") })
+  }
 
-  static async open(dir: string, options: { mcpUrl?: string; hubUrl?: string } = {}): Promise<HuggingFaceService> {
+  static async open(dir: string, options: { mcpUrl?: string; hubUrl?: string; toolsDir?: string } = {}): Promise<HuggingFaceService> {
     const [store, vault, policy] = await Promise.all([AccountStore.open(dir), Vault.open({ dir, plugin: PLUGIN_ID }), PolicyStore.open(dir)])
-    const service = new HuggingFaceService(dir, store, vault, policy, options.mcpUrl ?? DEFAULT_MCP, (options.hubUrl ?? DEFAULT_HUB).replace(/\/+$/, ""))
+    const service = new HuggingFaceService(dir, store, vault, policy, options.mcpUrl ?? DEFAULT_MCP, (options.hubUrl ?? DEFAULT_HUB).replace(/\/+$/, ""), options.toolsDir)
     await service.refreshRedactor()
     await RunDir.sweep(service.runBase)
     vault.onChange(() => { service.#redactorStale = true })
@@ -216,9 +228,43 @@ export class HuggingFaceService {
 
   // ------------------------------------------------------------------ the agent's own commands
 
-  /** Whether `cwd` is a git repository with a remote on Hugging Face. */
-  async #hubRemote(cwd: string): Promise<boolean> {
-    try { const remotes = (await run("git", ["-C", cwd, "remote", "-v"], { timeout: 3000 })).stdout; return /huggingface\.co|hf\.co/.test(remotes) || remotes.includes(new URL(this.hubUrl).host) } catch { return false }
+  /**
+   * Whether the command's git works in a repository with a remote on Hugging Face: the working folder, or a folder the
+   * command changes into (`cd`, `pushd`) or names with `-C`. Read from the repositories' config; nothing is run.
+   */
+  async #hubRemote(command: string, cwd: string): Promise<boolean> {
+    const host = new URL(this.hubUrl).host
+    const folders = new Set([cwd])
+    for (const match of command.matchAll(/(?:^|[\s;&|(])(?:cd|pushd|-C)\s+("[^"$`]+"|'[^']+'|[^\s;&|()$`'"]+)/g)) {
+      const raw = match[1]!.replace(/^(["'])(.*)\1$/, "$2")
+      const path = raw === "~" || raw.startsWith("~/") ? join(homedir(), raw.slice(1)) : raw
+      folders.add(isAbsolute(path) ? path : resolve(cwd, path))
+      if (folders.size >= 8) break
+    }
+    for (const folder of folders) {
+      if ((await remoteUrls(folder)).some(url => /huggingface\.co|hf\.co/.test(url) || url.includes(host))) return true
+    }
+    return false
+  }
+
+  /**
+   * The plugin's own hf, git and git-lfs for one command: first on its PATH, and for git, git-lfs as the LFS filter
+   * (local commands such as add and checkout too). While they are still being installed, the command uses whatever the
+   * system has, with a note.
+   */
+  async #ownTools(plan: CommandPlan, notes: string[]): Promise<{ path?: string[]; config: [string, string][] }> {
+    if (!plan.tools) return { config: [] }
+    const shims = await this.tools.shims().catch(() => undefined)
+    const lfs = shims && plan.lfs ? await this.tools.bin("git-lfs") : undefined
+    if (!shims || (plan.lfs && !lfs)) {
+      notes.push(`${PLUGIN_ID} is still installing its own hf, git and git-lfs (once per version, a few minutes); this command used the ones on this computer, if any.`)
+      return { config: [] }
+    }
+    const filter = (args: string) => `${shellQuote(lfs!)} ${args}`
+    return {
+      path: [shims],
+      config: lfs ? [["filter.lfs.clean", filter("clean -- %f")], ["filter.lfs.smudge", filter("smudge -- %f")], ["filter.lfs.process", filter("filter-process")], ["filter.lfs.required", "true"]] : [],
+    }
   }
 
   /** Account named in the command (OC_HF_ACCOUNT=<id>), else the usual choice. */
@@ -227,25 +273,34 @@ export class HuggingFaceService {
     return this.pick(named)
   }
 
-  /** Supplies HF_TOKEN and a git credential for huggingface.co to commands that use Hugging Face, after a permission check. */
+  /**
+   * Gives commands that use Hugging Face the plugin's own hf, git and git-lfs, and, after a permission check, HF_TOKEN
+   * and a git credential for the Hub.
+   */
   async prepareCommand(command: string, caller: ShellCaller & { cwd: string }): Promise<Supply | undefined> {
-    const plan = planCommand(command, /\bgit\b/.test(command) ? await this.#hubRemote(caller.cwd) : false, new URL(this.hubUrl).host)
-    if (!plan.uses) return undefined
+    const plan = planCommand(command, /\bgit\b/.test(command) ? await this.#hubRemote(command, caller.cwd) : false, new URL(this.hubUrl).host)
+    if (!plan.uses && !plan.tools) return undefined
     const notes: string[] = []
     if (plan.login) notes.push(LOGIN_TIP)
+    const tools = await this.#ownTools(plan, notes)
+    /** The plugin's tools without a token (`env` clears one that was refused). */
+    const without = (note?: string, env: Record<string, string> = {}): Supply =>
+      ({ env: { ...env, ...gitConfig(tools.config) }, notes: note ? [...notes, note] : notes, secrets: false, ...(tools.path && { path: tools.path }) })
+    if (!plan.uses) return without()
     let account: Account
     try { account = await this.#accountFor(command) }
-    catch (error) { return { env: {}, notes: [...notes, `${(error as Error).message} The command ran without a Hugging Face token.`], secrets: false } }
-    if (!(await this.signedIn(account))) return { env: {}, notes: [...notes, `${account.id} is not signed in: ${account.auth === "browser" ? `huggingface_signin account=${account.id}` : `huggingface_request_token account=${account.id}`}. The command ran without a token.`], secrets: false }
+    catch (error) { return without(`${(error as Error).message} The command ran without a Hugging Face token.`) }
+    if (!(await this.signedIn(account))) return without(`${account.id} is not signed in: ${account.auth === "browser" ? `huggingface_signin account=${account.id}` : `huggingface_request_token account=${account.id}`}. The command ran without a token.`)
     const metadata = { command: command.length > 300 ? `${command.slice(0, 300)}…` : command }
     for (const capability of plan.capabilities) {
       try { await this.bridge.check({ sessionID: caller.sessionID, ...(caller.agent && { agent: caller.agent }), ...(caller.source && { source: caller.source }), capability, entities: [account.id], metadata }) }
-      catch (error) { return { env: { HF_TOKEN: "", HUGGING_FACE_HUB_TOKEN: "" }, notes: [...notes, `${capability} on ${account.id}: not granted (${(error as Error).message.split("\n")[0]}). The command ran without a Hugging Face token.`], secrets: false } }
+      catch (error) { return without(`${capability} on ${account.id}: not granted (${(error as Error).message.split("\n")[0]}). The command ran without a Hugging Face token.`, { HF_TOKEN: "", HUGGING_FACE_HUB_TOKEN: "" }) }
     }
     let token: string
     try { token = await this.token(account) }
-    catch (error) { return { env: {}, notes: [...notes, `${(error as Error).message} The command ran without a token.`], secrets: false } }
+    catch (error) { return without(`${(error as Error).message} The command ran without a token.`) }
     const env: Record<string, string> = { HF_TOKEN: token, GIT_TERMINAL_PROMPT: "0" }
+    const config = [...tools.config]
     let runDir: RunDir | undefined
     if (plan.git) {
       // A credential for huggingface.co and hf.co, layered on the user's git config (nothing else changes).
@@ -253,11 +308,10 @@ export class HuggingFaceService {
       await runDir.write("token", token)
       const helper = await runDir.write("credential-helper", `#!/bin/sh\n[ "$1" = get ] || exit 0\nprintf 'username=%s\\npassword=%s\\n' hf "$(cat "$(dirname -- "$0")/token")"\n`, 0o700)
       // An empty helper first clears helpers from the user's config (e.g. an old password in the keychain) for these hosts only.
-      const entries = [new URL(this.hubUrl).origin, "https://hf.co"].flatMap(host => [[`credential.${host}.helper`, ""], [`credential.${host}.helper`, `!'${helper.replace(/'/g, "'\\''")}'`]])
-      env.GIT_CONFIG_COUNT = String(entries.length)
-      entries.forEach(([key, value], index) => { env[`GIT_CONFIG_KEY_${index}`] = key!; env[`GIT_CONFIG_VALUE_${index}`] = value! })
+      config.push(...[new URL(this.hubUrl).origin, "https://hf.co"].flatMap(host => [[`credential.${host}.helper`, ""], [`credential.${host}.helper`, `!${shellQuote(helper)}`]] as [string, string][]))
     }
-    return { env, notes, secrets: true, mask: [/hf_[A-Za-z0-9_]{20,}/g], ...(runDir && { runDir }) }
+    Object.assign(env, gitConfig(config))
+    return { env, notes, secrets: true, mask: [/hf_[A-Za-z0-9_]{20,}/g], ...(runDir && { runDir }), ...(tools.path && { path: tools.path }) }
   }
 
   async syncRedactor(): Promise<void> {

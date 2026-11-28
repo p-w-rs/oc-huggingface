@@ -21,7 +21,7 @@ const ACCOUNT = { type: "string", description: "Account id (optional when there 
 
 export const USAGE = [
   "Load the 'huggingface' skill before non-trivial Hugging Face work (finding models/datasets, downloading, uploading, repos, Jobs).",
-  "Search and read the Hub: huggingface_find_actions, then huggingface_run. Download, upload, repos, Jobs: the hf CLI in your shell (pixi exec hf … or a project's hf), or Python (huggingface_hub, transformers, datasets).",
+  "Search and read the Hub: huggingface_find_actions, then huggingface_run. Download, upload, repos, Jobs: the hf CLI in your shell (the plugin brings its own hf, git and git-lfs), or Python in the project's Pixi environment (huggingface_hub, transformers, datasets).",
   "The signed-in account's token is supplied automatically to hf, to git for huggingface.co, and to commands that reference $HF_TOKEN; never run hf auth login. Several accounts: OC_HF_ACCOUNT=<id> in front of the command.",
 ].join("\n")
 

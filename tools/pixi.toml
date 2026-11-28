@@ -1,0 +1,12 @@
+# oc-huggingface's own command-line tools: installed with Pixi into the plugin's data folder, never system-wide.
+[workspace]
+name = "oc-huggingface-tools"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+python = "3.12.*"
+huggingface_hub = "2.*"
+hf-xet = "1.*"
+git = "2.*"
+git-lfs = "3.*"
