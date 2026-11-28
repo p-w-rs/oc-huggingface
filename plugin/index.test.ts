@@ -32,7 +32,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
   const rebuildSkills = () => { skills.length = 0; for (const transform of skillTransforms) transform({ add: (skill: any) => skills.push(skill) }) }
   const ctx = {
     options: { dataDirectory: dir, mcpUrl: fake.mcpUrl, hubUrl: fake.base, ...options },
-    session: { get: async () => ({ parentID: undefined, location: { directory: dir } }) },
+    session: { get: async () => ({ parentID: undefined, location: { directory: dir } }), hook: async () => ({ dispose: async () => {} }) },
     permission: {
       hook: async (_: string, callback: any) => registration(hooks.evaluate, callback),
       assert: async (input: any) => {
