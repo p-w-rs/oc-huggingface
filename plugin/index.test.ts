@@ -86,7 +86,7 @@ async function host(reply: "approve" | "reject" = "approve", options: Record<str
       child.on("error", reject)
       child.on("close", code => resolve({ exit: code ?? -1, output }))
     })
-    const event = await finish({ tool: "shell", id: c.id, input, status: "completed", result: { output: { exit, truncated: false, output, status: "completed" }, content: [{ type: "text", text: output }], metadata: { exit } } })
+    const event = await finish({ tool: "shell", id: c.id, input, status: "completed", result: { output: { exitCode: exit, wallTimeSeconds: 0.01, output }, content: [{ type: "text", text: output }], metadata: { status: "completed", truncated: false, exit } } })
     return { exit, text: event.result.content[0].text as string, env: create.env }
   }
   const signIn = async (id: string) => {
@@ -152,4 +152,16 @@ test("a user access token; the token reaches hf, git for the Hub and $HF_TOKEN s
   assert.match(denied.text, /\[\]/)
   assert.match(denied.text, /scripts on work: not granted/)
   await h.cleanup()
+})
+
+test("the access tip follows only a command that failed", async () => {
+  const h = await host()
+  try {
+    await writeFile(join(h.dir, "notes.txt"), "huggingface: the old run got a 401 from the Hub\n")
+    const fine = await h.shell("grep huggingface notes.txt")
+    assert.equal(fine.exit, 0)
+    assert.doesNotMatch(fine.text, /gated or private repo/, "a command that worked gets no tip, even when its output mentions 401")
+    const failed = await h.shell("grep huggingface notes.txt; exit 1")
+    assert.match(failed.text, /\[oc-huggingface\] If this is a gated or private repo/)
+  } finally { await h.cleanup() }
 })

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
-import { installRedaction, PermissionBridge, pluginDataDir, SECURE_KIT_VERSION, sessionRoots, maskModelRequests, ShellSupplier, watchShells, type PermissionHost } from "oc-secure-kit"
+import { exitCode, installRedaction, PermissionBridge, pluginDataDir, SECURE_KIT_VERSION, sessionRoots, maskModelRequests, ShellSupplier, watchShells, type PermissionHost } from "oc-secure-kit"
 import { createAdmin } from "./admin.js"
 import { defaultEffect, type Discovery } from "./model.js"
 import { HuggingFaceRpc } from "./rpc.js"
@@ -84,7 +84,8 @@ export function createPlugin(): Plugin.Plugin {
             if (caller.workdir) cwd = caller.workdir.startsWith("/") ? caller.workdir : `${cwd}/${caller.workdir}`
             return service.prepareCommand(command, { ...caller, cwd })
           },
-          annotate: (command, result) => { const output = JSON.stringify(result ?? ""); return /\b(hf|huggingface-cli)\b[^\n]*\blogin\b/.test(command) ? LOGIN_TIP : /401|Invalid credentials|Repository Not Found|gated repo|Access to model .* is restricted/i.test(output) && /\b(hf|huggingface|transformers|datasets|git)\b/.test(command) ? "If this is a gated or private repo: check the account can see it (huggingface_list), request access on the model page, or run with OC_HF_ACCOUNT=<id> for another account." : undefined },
+          // The access tip only after a command that failed: a successful one can print these words too (a grep, a log).
+          annotate: (command, result) => { const output = JSON.stringify(result ?? ""); return /\b(hf|huggingface-cli)\b[^\n]*\blogin\b/.test(command) ? LOGIN_TIP : exitCode(result) !== 0 && /401|Invalid credentials|Repository Not Found|gated repo|Access to model .* is restricted/i.test(output) && /\b(hf|huggingface|transformers|datasets|git)\b/.test(command) ? "If this is a gated or private repo: check the account can see it (huggingface_list), request access on the model page, or run with OC_HF_ACCOUNT=<id> for another account." : undefined },
         })
         registrations.push({ dispose: () => shell.dispose() })
         registrations.push(await ctx.tool.hook("execute.before", event => shell.before(event)))
