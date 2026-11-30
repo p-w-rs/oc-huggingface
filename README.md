@@ -4,7 +4,7 @@ Hugging Face for OpenCode agents. Any number of accounts; each signs in through 
 tokens refresh automatically) or with a user access token. Agents search and read the Hub through Hugging Face's own
 agent tools, and use the normal `hf` CLI, `git` and Python (`huggingface_hub`, `transformers`, `datasets`) in their
 own shell: the right account's token is supplied to that one command after a permission check, and masked in the
-output. Agents never see the token. macOS and Linux; the current OpenCode (2.4.2) and Pixi.
+output. Agents never see the token. macOS and Linux; the current OpenCode (2.4.3) and Pixi.
 
 ## What agents get
 
@@ -48,7 +48,7 @@ on top.
 
 ## Install
 
-Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
+Requires the current [OpenCode](https://opencode.ai) (2.4.3; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
 pixi exec git clone https://github.com/p-w-rs/oc-huggingface.git && cd oc-huggingface   # git from conda-forge
