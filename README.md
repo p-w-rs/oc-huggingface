@@ -46,6 +46,12 @@ A denied command runs without any Hugging Face token and the agent is told why. 
 table. Hugging Face's own permissions (the organizations you grant at sign-in, or a fine-grained token's scopes) apply
 on top.
 
+## In the terminal
+
+The OpenCode TUI has the same view: type `/huggingface` (or pick it in the command palette,
+Ctrl-P). It shows your accounts, browser sign-in or a token, the default account, permissions, and export and import. Secrets are typed into a masked field and go straight to the plugin,
+as in the desktop app; the agent only learns that they are set. The desktop app is unchanged.
+
 ## Install
 
 Requires the current [OpenCode](https://opencode.ai) (2.4.3; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
