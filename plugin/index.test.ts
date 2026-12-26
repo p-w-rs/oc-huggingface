@@ -167,6 +167,32 @@ test("a user access token; the token reaches hf, git for the Hub and $HF_TOKEN s
   await h.cleanup()
 })
 
+test("export and import move accounts, tokens and permissions to another install; import reads a picked file", async () => {
+  const h = await host()
+  await h.call("huggingface_account_upsert", { id: "work", auth: "token" })
+  await h.rpc().setToken({ id: "work", token: fake.userToken })
+  await h.policy().then(policy => policy.setCells([{ entity: "work", capability: "spend", effect: "deny", row: { agent: "*" } }]))
+  const exported = await h.rpc().exportBundle({ passphrase: "export passphrase 1" })
+  assert.doesNotMatch(exported.content, new RegExp(fake.userToken))
+  const bundleDir = await mkdtemp(join(tmpdir(), "bundle-"))
+  dirs.push(bundleDir)
+  const bundlePath = join(bundleDir, exported.name)
+  await writeFile(bundlePath, exported.content)
+  const other = await host()
+  await assert.rejects(other.rpc().previewImport({ path: "relative.ocbundle", passphrase: "export passphrase 1" }), /full path/)
+  await assert.rejects(other.rpc().previewImport({ path: join(bundleDir, "missing.ocbundle"), passphrase: "export passphrase 1" }), /No file/)
+  const preview = await other.rpc().previewImport({ path: bundlePath, passphrase: "export passphrase 1" })
+  assert.deepEqual(preview.accounts.map((item: { id: string }) => item.id), ["work"])
+  await other.rpc().applyImport({ path: bundlePath, passphrase: "export passphrase 1", mode: "merge" })
+  const state = await other.rpc().state({})
+  assert.equal(state.accounts[0].id, "work")
+  assert.equal(state.cells.work["*"].spend, "deny")
+  const script = await other.shell('test "$HF_TOKEN" = "' + fake.userToken + '" && echo got-it')
+  assert.match(script.text, /got-it/, "the imported token works on the new install")
+  await h.cleanup()
+  await other.cleanup()
+})
+
 test("its own hf, git and git-lfs, even where PATH has only the OS folders; git for the Hub gets Git LFS", async () => {
   const h = await host()
   try {

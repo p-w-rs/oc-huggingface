@@ -31,7 +31,7 @@ note. Older versions are removed automatically. Nothing is installed system-wide
 
 ## Permissions
 
-Per account and agent (allow / ask / deny) in **Settings → Hugging Face** or `/huggingface`:
+Per account and agent (allow / ask / deny) in **Settings › Accounts › Hugging Face** or `/huggingface`:
 
 | Permission | Covers | Default |
 |---|---|---|
@@ -50,7 +50,7 @@ on top.
 
 The OpenCode TUI has the same view: type `/huggingface` (or pick it in the command palette,
 Ctrl-P). It shows your accounts, browser sign-in or a token, the default account, permissions, and export and import. Secrets are typed into a masked field and go straight to the plugin,
-as in the desktop app; the agent only learns that they are set. The desktop app is unchanged.
+as in the desktop app; the agent only learns that they are set.
 
 ## Install
 
@@ -61,7 +61,10 @@ pixi exec git clone https://github.com/p-w-rs/oc-huggingface.git && cd oc-huggin
 pixi run --locked install          # runs the tests, sets up its own tools, then installs a verified snapshot
 ```
 
-OpenCode picks up the change by itself (or use `/reload`). Then open **Settings → Hugging Face** (or `/huggingface` in a session) and add an account, or from a terminal: `pixi run signin personal` (browser) or `pixi run token-set personal` (token).
+OpenCode picks up the change by itself (or use `/reload`).
+Then open **Settings › Accounts › Hugging Face** (or
+`/huggingface` in a session) and add an account, or from a terminal: `pixi run signin personal` (browser) or `pixi run
+token-set personal` (token).
 Agents can also set things up for you when you ask.
 
 ```sh
